@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f7a4d"><link rel="manifest" href="manifest.json"><link rel="icon" href="icon.svg"><link rel="apple-touch-icon" href="icon.svg">
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<title>أمازون الحسينية – البائع والمشتري</title>
+<style>
+:root{--bg:#f6f4ef;--card:#fff;--tx:#1f2a24;--mut:#6b7a72;--pr:#1f7a4d;--prt:#fff;--bd:#e2ded3;--warn:#b45309;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#151a17;--card:#1f2622;--tx:#eef2ef;--mut:#9aa9a0;--pr:#3fb97a;--prt:#0b1510;--bd:#2f3a34;--warn:#f59e0b}}
+:root[data-theme="dark"]{--bg:#151a17;--card:#1f2622;--tx:#eef2ef;--mut:#9aa9a0;--pr:#3fb97a;--prt:#0b1510;--bd:#2f3a34;--warn:#f59e0b}
+*{box-sizing:border-box}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:system-ui,"Segoe UI",Tahoma,Arial,sans-serif;line-height:1.6}
+.w{max-width:640px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:4px 0 12px}h2{font-size:18px;margin:16px 0 8px}
+.tabs{display:flex;gap:8px;margin-bottom:14px}
+.tabs button{flex:1}
+button,.btn{font:inherit;border:1px solid var(--bd);background:var(--card);color:var(--tx);padding:10px 14px;border-radius:12px;cursor:pointer}
+button.p,.on{background:var(--pr);color:var(--prt);border-color:var(--pr)}
+button.d{color:#c0392b}
+input,select,textarea{font:inherit;width:100%;padding:10px;border:1px solid var(--bd);border-radius:10px;background:var(--card);color:var(--tx)}
+textarea{resize:vertical;min-height:72px;margin-top:8px}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+.cat{padding:16px 10px;text-align:center;font-size:15px;font-weight:600}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:12px;margin-bottom:10px}
+.row{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:6px 0;border-bottom:1px dashed var(--bd)}
+.row:last-child{border:0}
+.mut{color:var(--mut);font-size:14px}.warn{color:var(--warn);font-size:14px}
+.usd{font-weight:700;color:var(--pr)}
+.f{display:flex;gap:8px;margin:8px 0}.f>*{flex:1}
+.back{margin-bottom:8px}
+.note{padding:10px;border-radius:10px;background:var(--card);border:1px solid var(--bd);margin:8px 0}
+.badge{display:inline-block;font-size:12px;padding:2px 8px;border-radius:999px;background:var(--bg);border:1px solid var(--bd);color:var(--mut);margin-top:4px}
+</style>
+</head>
+<body>
+<div class="w">
+  <h1>🛒 أمازون الحسينية</h1>
+  <div class="tabs">
+    <button id="tb" class="on">أنا مشتري</button>
+    <button id="ts">أنا بائع</button>
+  </div>
+  <div id="app"></div>
+</div>
+<script>
+/* ===== ضع إعداداتك هنا ===== */
+var FIREBASE_CONFIG={apiKey:"PUT_API_KEY",authDomain:"PUT_PROJECT.firebaseapp.com",projectId:"PUT_PROJECT_ID",appId:"PUT_APP_ID"};
+var ADMIN_EMAIL="owner@example.com";
+/* ========================== */
+var TAXONOMY={
+  "منتجات":["أدوات منزلية","مطاعم","غذائيات","عصرونية","هواتف","مكاتب"],
+  "خدمات":["إنترنت","تصوير","صحية","سيراميك","دهان","طيان","كهرباء"]
+};
+
+var auth=null,myPay="",allPay={},unsubs=[],imgCache={};
+var shops=[],allShops=[],appr={},payInfo="",isOwner=false,uid=null,mode="b",mainType=null,subCat=null,openShop=null,db=null,ready=false,failed=false;
+
+function h(t,a,k){var e=document.createElement(t);a=a||{};for(var x in a){if(x==="c")e.className=a[x];else if(x==="t")e.textContent=a[x];else if(x.slice(0,2)==="on")e[x]=a[x];else e.setAttribute(x,a[x])}
+ (k||[]).forEach(function(c){if(c)e.appendChild(c)});return e}
+function today(){var d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")}
+function fmt(n){return Math.round(n).toLocaleString("ar-SY-u-nu-latn")}
+function fresh(s){return Number(s.rate)>0&&s.rateDate===today()}
+function syp(s,usd){return Number(s.rate)>0?fmt(Number(usd)*Number(s.rate))+" ل.س":"—"}
+function items(s){return Array.isArray(s.items)?s.items:[]}
+
+function inferMainType(sub){
+  if(TAXONOMY["خدمات"].indexOf(sub)>=0)return "خدمات";
+  return "منتجات";
+}
+function shopMainType(s){
+  if(s.shopType==="منتجات"||s.shopType==="خدمات")return s.shopType;
+  if(s.shopCat)return inferMainType(s.shopCat);
+  var its=items(s);
+  if(its.length)return its[0].mainType||inferMainType(its[0].cat);
+  return "منتجات";
+}
+function shopSubCat(s){
+  if(s.shopCat)return s.shopCat;
+  var its=items(s);
+  if(its.length&&its[0].cat)return its[0].cat;
+  return "";
+}
+function itemMatches(s,it,filterType,filterSub){
+  var iType=it.mainType||inferMainType(it.cat);
+  var iSub=it.cat||"";
+  if(filterSub)return iSub===filterSub;
+  if(filterType)return iType===filterType;
+  return true;
+}
+function shopMatches(s,filterType,filterSub){
+  if(filterSub){
+    if(s.shopCat===filterSub)return true;
+    return items(s).some(function(i){return i.cat===filterSub});
+  }
+  if(filterType){
+    if(shopMainType(s)===filterType)return true;
+    return items(s).some(function(i){return (i.mainType||inferMainType(i.cat))===filterType});
+  }
+  return true;
+}
+
+function shrink(f){return new Promise(function(res,rej){var r=new FileReader();r.onerror=rej;r.onload=function(){var im=new Image();im.onerror=rej;im.onload=function(){var k=Math.min(1,480/Math.max(im.width,im.height)),cv=document.createElement("canvas");cv.width=Math.round(im.width*k);cv.height=Math.round(im.height*k);cv.getContext("2d").drawImage(im,0,0,cv.width,cv.height);res(cv.toDataURL("image/jpeg",0.65))};im.src=r.result};r.readAsDataURL(f)})}
+function photo(s,it){
+  if(!it.img||!it.id||!db)return null;
+  var im=h("img",{alt:"",style:"width:56px;height:56px;object-fit:cover;border-radius:8px;background:var(--bd)"});
+  var k=s.id+"_"+it.id;
+  function put(d){if(typeof d==="string"&&d.indexOf("data:image/jpeg;base64,")===0)im.src=d}
+  if(imgCache[k])put(imgCache[k]);else db.doc("shops/"+s.id+"/imgs/"+it.id).get().then(function(d){var v=d.exists&&d.data().d;imgCache[k]=v;put(v)}).catch(function(){});
+  return im;
+}
+function priceRow(s,it){
+  var tag=(it.mainType||inferMainType(it.cat))+(it.cat?" • "+it.cat:"");
+  return h("div",{c:"row"},[
+    h("div",{style:"display:flex;gap:8px;align-items:center"},[
+      photo(s,it),
+      h("div",{},[
+        h("div",{t:it.name}),
+        it.desc?h("div",{c:"mut",t:it.desc}):null,
+        tag?h("span",{c:"badge",t:tag}):null
+      ])
+    ]),
+    h("div",{style:"text-align:left"},[
+      h("div",{c:"usd",t:"$"+Number(it.usd).toFixed(2).replace(/\.00$/,"")}),
+      h("div",{c:"mut",t:syp(s,it.usd)})])]);
+}
+function shopCard(s,onclick,filterType,filterSub){
+  var its=items(s).filter(function(i){return itemMatches(s,i,filterType,filterSub)});
+  var sTag=shopMainType(s)+(shopSubCat(s)?" • "+shopSubCat(s):"");
+  var kids=[h("div",{c:"row"},[
+    h("div",{},[h("b",{t:s.name||"محل"}),h("div",{c:"badge",t:sTag})]),
+    h("span",{c:"mut",t:s.owner||""})
+  ])];
+  if(Number(s.rate)>0)kids.push(h("div",{c:fresh(s)?"mut":"warn",t:"سعر الدولار: "+fmt(Number(s.rate))+" ل.س"+(fresh(s)?" (اليوم)":" (قديم: "+(s.rateDate||"")+")")}));
+  if(s.phone)kids.push(h("div",{c:"mut",t:"📞 "+s.phone}));
+  if(s.addr)kids.push(h("div",{c:"mut",t:"📍 "+s.addr}));
+  if(filterSub||onclick===null)its.forEach(function(i){kids.push(priceRow(s,i))});
+  var c=h("div",{c:"card"},kids);
+  if(onclick){c.style.cursor="pointer";c.onclick=onclick;if(!filterSub)c.appendChild(h("div",{c:"mut",t:items(s).length+" عنصر – اضغط للتفاصيل"}))}
+  return c;
+}
+
+function buyer(app){
+  if(openShop){
+    var s=shops.find(function(x){return x.id===openShop});
+    app.appendChild(h("button",{c:"back",t:"← رجوع",onclick:function(){openShop=null;render()}}));
+    if(!s){app.appendChild(h("div",{c:"note",t:"المتجر غير موجود"}));return}
+    var groups={};items(s).forEach(function(i){
+      var k=(i.mainType||inferMainType(i.cat))+" – "+(i.cat||"عام");
+      (groups[k]=groups[k]||[]).push(i);
+    });
+    app.appendChild(shopCard(s,null,null,null));
+    Object.keys(groups).forEach(function(k){
+      app.appendChild(h("h2",{t:k}));
+      app.appendChild(h("div",{c:"card"},groups[k].map(function(i){return priceRow(s,i)})));
+    });
+    if(!items(s).length)app.appendChild(h("div",{c:"note",t:"لم يضف هذا المتجر عناصر بعد"}));
+    return;
+  }
+
+  if(subCat){
+    app.appendChild(h("button",{c:"back",t:"← رجوع إلى "+mainType,onclick:function(){subCat=null;render()}}));
+    app.appendChild(h("h2",{t:mainType+" > "+subCat}));
+    var list=shops.filter(function(s){return shopMatches(s,mainType,subCat)});
+    if(!list.length)app.appendChild(h("div",{c:"note",t:"لا توجد متاجر أو عروض في هذا التصنيف حالياً"}));
+    list.forEach(function(s){app.appendChild(shopCard(s,function(){openShop=s.id;render()},mainType,subCat))});
+    return;
+  }
+
+  if(mainType){
+    app.appendChild(h("button",{c:"back",t:"← رجوع إلى الأقسام الرئيسية",onclick:function(){mainType=null;subCat=null;render()}}));
+    app.appendChild(h("h2",{t:"تصنيفات "+mainType}));
+    var subs=TAXONOMY[mainType]||[];
+    app.appendChild(h("div",{c:"grid"},subs.map(function(k){
+      return h("button",{c:"cat",t:k,onclick:function(){subCat=k;render()}});
+    })));
+    app.appendChild(h("h2",{t:"متاجر ومقدمو "+mainType}));
+    var tShops=shops.filter(function(s){return shopMatches(s,mainType,null)});
+    if(!tShops.length)app.appendChild(h("div",{c:"note",t:"لا يوجد حالياً ضمن "+mainType}));
+    tShops.forEach(function(s){app.appendChild(shopCard(s,function(){openShop=s.id;render()},mainType,null))});
+    return;
+  }
+
+  app.appendChild(h("h2",{t:"اختر القسم الرئيسي"}));
+  app.appendChild(h("div",{c:"grid"},[
+    h("button",{c:"cat p",t:"🛍️ منتجات",onclick:function(){mainType="منتجات";subCat=null;render()}}),
+    h("button",{c:"cat p",t:"🛠️ خدمات",onclick:function(){mainType="خدمات";subCat=null;render()}})
+  ]));
+
+  app.appendChild(h("h2",{t:"تصفح المتاجر والخدمات"}));
+  if(!shops.length)app.appendChild(h("div",{c:"note",t:ready?"لا توجد متاجر مفعّلة بعد. كن أول بائع!":"جارٍ التحميل…"}));
+  shops.forEach(function(s){app.appendChild(shopCard(s,function(){openShop=s.id;render()},null,null))});
+}
+
+function makeSelect(options,selectedVal){
+  var sel=h("select",{});
+  options.forEach(function(opt){
+    var o=h("option",{value:opt,t:opt});
+    if(opt===selectedVal)o.selected=true;
+    sel.appendChild(o);
+  });
+  return sel;
+}
+
+function seller(app){
+  if(!db){app.appendChild(h("div",{c:"note",t:"تعذر الاتصال بقاعدة البيانات."}));return}
+  if(!uid){authForm(app);return}
+  var me=allShops.find(function(s){return s.id===uid})||{id:uid,name:"",owner:"",phone:"",addr:"",shopType:"منتجات",shopCat:TAXONOMY["منتجات"][0],rate:0,rateDate:"",items:[]};
+  var ref=db.collection("shops").doc(uid);
+  app.appendChild(h("button",{t:"تسجيل الخروج",onclick:function(){auth.signOut()}}));
+
+  var curType=shopMainType(me);
+  var curSub=shopSubCat(me);
+  if((TAXONOMY[curType]||[]).indexOf(curSub)<0)curSub=(TAXONOMY[curType]||[])[0];
+
+  function save(patch){
+    return ref.set(Object.assign({
+      name:me.name||"",
+      owner:me.owner||"",
+      phone:me.phone||"",
+      addr:me.addr||"",
+      shopType:curType,
+      shopCat:curSub,
+      rate:Number(me.rate)||0,
+      rateDate:me.rateDate||"",
+      items:items(me)
+    },patch),{merge:true}).catch(function(){alert("تعذر الحفظ، حاول مجدداً")});
+  }
+
+  var ok=active(appr[uid]);var left=ok?Math.round((new Date(appr[uid]+"T00:00:00")-new Date(today()+"T00:00:00"))/864e5):0;
+  var pr=h("input",{placeholder:"رقم الحوالة / مرجع الدفع",value:myPay});
+  app.appendChild(h("div",{c:"card"},[
+    h("b",{t:"رسوم العرض في التطبيق: 5 دولارات شهرياً"}),
+    h("div",{c:ok?"usd":"warn",t:ok?"✓ متجرك مفعّل حتى "+appr[uid]+(left<=7?" – ينتهي قريباً، جدّد بدفع 5$ وأرسل مرجع الحوالة":""):(myPay?"⏳ تم إرسال مرجع الدفع، بانتظار تأكيد الإدارة":"متجرك غير ظاهر للمشترين حتى تدفع 5$ ويتم تأكيد الدفع")}),
+    payInfo?h("div",{c:"note",t:payInfo}):null,
+    (ok&&left>7)?null:h("div",{c:"f"},[pr,h("button",{c:"p",style:"flex:0 0 auto",t:"إرسال",onclick:function(){if(!pr.value.trim())return alert("أدخل مرجع الدفع");if(!me.name)return alert("احفظ اسم المتجر أولاً");db.doc("payments/"+uid).set({ref:pr.value.trim(),at:today()},{merge:true}).catch(function(){alert("تعذر الإرسال")})}})])]));
+
+  if(isOwner){
+    var pi=h("input",{placeholder:"تعليمات الدفع للبائعين (رقم الحساب/المحفظة، الاسم...)",value:payInfo});
+    var ob=h("div",{c:"card"},[h("b",{t:"لوحة الإدارة"}),h("div",{c:"f"},[pi,h("button",{c:"p",style:"flex:0 0 auto",t:"حفظ",onclick:function(){db.doc("settings/pay").set({text:pi.value.trim()},{merge:true}).catch(function(){alert("تعذر الحفظ")})}})])]);
+    allShops.forEach(function(s){
+      var on=active(appr[s.id]);
+      ob.appendChild(h("div",{c:"row"},[
+        h("div",{},[h("div",{t:s.name}),h("div",{c:"mut",t:(allPay[s.id]?"مرجع الدفع: "+allPay[s.id]:"لم يرسل مرجع دفع")+(appr[s.id]?" • "+(on?"ينتهي: ":"انتهى: ")+appr[s.id]:"")})]),
+        h("div",{style:"display:flex;gap:6px;flex-direction:column"},[
+          h("button",{c:"p",t:on?"تجديد شهر":"تأكيد دفع شهر",onclick:function(){db.doc("approvals/"+s.id).set({approved:true,until:addDays(on?appr[s.id]:today(),30)},{merge:true}).catch(function(){alert("تعذر التنفيذ")})}}),
+          appr[s.id]?h("button",{c:"d",t:"إلغاء التفعيل",onclick:function(){db.doc("approvals/"+s.id).delete().catch(function(){alert("تعذر التنفيذ")})}}):null
+        ])
+      ]));
+    });
+    app.appendChild(ob);
+  }
+
+  app.appendChild(h("h2",{t:"سعر الدولار اليوم"}));
+  var rate=h("input",{type:"number",inputmode:"decimal",placeholder:"كم ليرة سورية = 1 دولار؟",value:me.rate||""});
+  app.appendChild(h("div",{c:"card"},[
+    h("div",{c:fresh(me)?"mut":"warn",t:fresh(me)?"تم تحديث السعر اليوم ✓":"حدّث السعر اليوم ليظهر سعر كل عناصر متجرك بالليرة السورية"}),
+    h("div",{c:"f"},[rate,h("button",{c:"p",t:"حفظ",style:"flex:0 0 auto",onclick:function(){var r=parseFloat(rate.value);if(!(r>0))return alert("أدخل رقماً صحيحاً");save({rate:r,rateDate:today()})}})])]));
+
+  app.appendChild(h("h2",{t:"بيانات وتصنيف المتجر"}));
+  var n=h("input",{placeholder:"اسم المتجر أو مقدم الخدمة",value:me.name||""});
+  var o=h("input",{placeholder:"اسم البائع أو الفني",value:me.owner||""});
+  var p=h("input",{placeholder:"رقم الهاتف",value:me.phone||"",inputmode:"tel"});
+  var c=h("input",{placeholder:"عنوان المتجر أو منطقة الخدمة",value:me.addr||""});
+  var stSel=makeSelect(["منتجات","خدمات"],curType);
+  var scSel=makeSelect(TAXONOMY[curType],curSub);
+  stSel.onchange=function(){
+    curType=stSel.value;
+    var list=TAXONOMY[curType]||[];
+    curSub=list[0]||"";
+    scSel.textContent="";
+    list.forEach(function(opt){scSel.appendChild(h("option",{value:opt,t:opt}))});
+  };
+  scSel.onchange=function(){curSub=scSel.value};
+
+  app.appendChild(h("div",{c:"card"},[
+    h("div",{c:"mut",t:"اختر نوع متجرك وتصنيفه الفرعي ليظهر للمشترين في القسم الصحيح:"}),
+    n,
+    o,
+    h("div",{c:"f"},[stSel,scSel]),
+    h("div",{c:"f"},[p,c]),
+    h("button",{c:"p",t:"حفظ البيانات والتصنيف",onclick:function(){
+      if(!n.value.trim())return alert("أدخل اسم المتجر");
+      save({name:n.value.trim(),owner:o.value.trim(),phone:p.value.trim(),addr:c.value.trim(),shopType:stSel.value,shopCat:scSel.value});
+    }})
+  ]));
+
+  app.appendChild(h("h2",{t:"منتجاتي / خدماتي"}));
+  var inm=h("input",{placeholder:"اسم المنتج أو الخدمة"});
+  var itSel=makeSelect(["منتجات","خدمات"],curType);
+  var isSel=makeSelect(TAXONOMY[curType],curSub);
+  itSel.onchange=function(){
+    var list=TAXONOMY[itSel.value]||[];
+    isSel.textContent="";
+    list.forEach(function(opt){isSel.appendChild(h("option",{value:opt,t:opt}))});
+  };
+  var ip=h("input",{type:"number",inputmode:"decimal",placeholder:"السعر بالدولار $",step:"0.01"});
+  var idesc=h("textarea",{placeholder:"وصف المنتج أو الخدمة (الحالة، المواصفات، مدة التنفيذ، ملاحظات...)"});
+  var fi=h("input",{type:"file",accept:"image/*"});
+
+  app.appendChild(h("div",{c:"card"},[
+    inm,
+    h("div",{c:"f"},[itSel,isSel]),
+    ip,
+    idesc,
+    h("div",{c:"mut",t:"صورة المنتج أو الخدمة (اختيارية)"}),
+    fi,
+    h("button",{c:"p",t:"+ إضافة إلى القائمة",onclick:function(){
+      var u=parseFloat(ip.value);
+      if(!inm.value.trim()||!(u>=0))return alert("أكمل الاسم والسعر");
+      if(!me.name)return alert("احفظ بيانات المتجر أولاً");
+      var chosenType=itSel.value;
+      var chosenSub=isSel.value;
+      var it={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),name:inm.value.trim(),mainType:chosenType,cat:chosenSub,usd:u,desc:idesc.value.trim()};
+      var done=function(){save({items:items(me).concat([it])})};
+      if(fi.files&&fi.files[0]){shrink(fi.files[0]).then(function(d){it.img=true;return db.doc("shops/"+uid+"/imgs/"+it.id).set({d:d})}).then(done).catch(function(){alert("تعذر رفع الصورة")})}else done()
+    }})
+  ]));
+
+  var its=items(me);
+  var box=h("div",{c:"card"});
+  if(!its.length)box.appendChild(h("div",{c:"mut",t:"لم تضف منتجات أو خدمات بعد"}));
+  its.forEach(function(it,idx){
+    var iType=it.mainType||inferMainType(it.cat);
+    box.appendChild(h("div",{c:"row"},[
+      h("div",{style:"display:flex;gap:8px;align-items:center"},[
+        photo(me,it),
+        h("div",{},[
+          h("div",{t:it.name}),
+          it.desc?h("div",{c:"mut",t:it.desc}):null,
+          h("div",{c:"mut",t:iType+" • "+(it.cat||"")+" • $"+it.usd+" = "+syp(me,it.usd)})
+        ])
+      ]),
+      h("button",{c:"d",t:"حذف",onclick:function(){if(it.img&&db)db.doc("shops/"+uid+"/imgs/"+it.id).delete().catch(function(){});save({items:its.filter(function(_,j){return j!==idx})})}})]));
+  });
+  app.appendChild(box);
+}
+
+function active(u){return !!u&&u>=today()}
+function addDays(s,n){var d=new Date(s+"T00:00:00");d.setDate(d.getDate()+n);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")}
+function recalc(){shops=allShops.filter(function(s){return active(appr[s.id])})}
+function soft(){var ae=document.activeElement;if(ae&&(ae.tagName==="INPUT"||ae.tagName==="TEXTAREA"||ae.tagName==="SELECT")&&mode==="s")return;render()}
+function authForm(app){
+  var em=h("input",{type:"email",placeholder:"البريد الإلكتروني",dir:"ltr"}),pw=h("input",{type:"password",placeholder:"كلمة المرور (6 أحرف على الأقل)",dir:"ltr"});
+  function go(fn){fn(em.value.trim(),pw.value).catch(function(e){alert("تعذر: "+e.message)})}
+  app.appendChild(h("div",{c:"card"},[h("b",{t:"دخول البائعين"}),em,pw,h("div",{c:"f"},[
+    h("button",{c:"p",t:"دخول",onclick:function(){go(function(a,b){return auth.signInWithEmailAndPassword(a,b)})}}),
+    h("button",{t:"حساب جديد",onclick:function(){go(function(a,b){return auth.createUserWithEmailAndPassword(a,b)})}})])]));
+}
+function render(){
+  document.getElementById("tb").className=mode==="b"?"on":"";
+  document.getElementById("ts").className=mode==="s"?"on":"";
+  var a=document.getElementById("app");
+  var ae=document.activeElement;
+  if(mode==="s"&&ae&&(ae.tagName==="INPUT"||ae.tagName==="TEXTAREA"||ae.tagName==="SELECT")&&a.contains(ae))return;
+  a.textContent="";
+  if(failed&&mode==="b")a.appendChild(h("div",{c:"note",t:"تعذر تحميل البيانات المشتركة. سجّل الدخول وأعد المحاولة."}));
+  (mode==="b"?buyer:seller)(a);
+}
+document.getElementById("tb").onclick=function(){mode="b";render()};
+document.getElementById("ts").onclick=function(){mode="s";render()};
+render();
+
+(async function(){
+  try{
+    firebase.initializeApp(FIREBASE_CONFIG);auth=firebase.auth();auth.onAuthStateChanged(function(u){uid=u?u.uid:null;isOwner=!!u&&u.email===ADMIN_EMAIL;unsubs.forEach(function(f){f()});unsubs=[];myPay="";allPay={};
+    if(u&&db){unsubs.push(db.doc("payments/"+u.uid).onSnapshot(function(d){myPay=(d.exists&&d.data().ref)||"";soft()},function(){}));
+      if(isOwner)unsubs.push(db.collection("payments").onSnapshot(function(q){allPay={};q.docs.forEach(function(d){allPay[d.id]=d.data().ref||""});soft()},function(){}))}
+    if(document.activeElement)document.activeElement.blur();render()});
+    db=firebase.firestore();
+    if(!db){failed=true;render();return}
+    var t=setTimeout(function(){if(!ready){failed=true;render()}},10000);
+    db.collection("shops").onSnapshot(function(q){
+      ready=true;clearTimeout(t);failed=false;
+      allShops=q.docs.map(function(d){var x=d.data()||{};x.id=d.id;return x}).filter(function(s){return s.name});recalc();
+      var ae=document.activeElement;if(ae&&(ae.tagName==="INPUT"||ae.tagName==="TEXTAREA"||ae.tagName==="SELECT")&&mode==="s"){return}
+      render();
+    },function(){failed=true;render()});
+    db.collection("approvals").onSnapshot(function(q){appr={};q.docs.forEach(function(d){var x=d.data()||{};if(x.approved)appr[d.id]=x.until||"2000-01-01"});recalc();soft()},function(){});
+    db.doc("settings/pay").onSnapshot(function(d){payInfo=(d.exists&&d.data().text)||"";soft()},function(){});
+  }catch(e){failed=true;render()}
+})();
+</script>
+</body>
+</html>
